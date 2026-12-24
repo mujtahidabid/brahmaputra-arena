@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Brahmaputra Arena</title>
+<style>
+body{margin:0;overflow:hidden;background:#0d3b45;color:#fff4d6;font:16px Verdana,sans-serif}
+#hud,#score{position:fixed;top:12px;left:12px;text-shadow:0 1px 3px #000}
+#score{left:auto;right:12px;text-align:right;white-space:pre}
+#cross{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);font-size:26px}
+#menu{position:fixed;inset:0;display:grid;place-content:center;gap:12px;text-align:center;background:#0d3b45ee}
+input,button{font:inherit;padding:10px 16px;border:0;border-radius:4px}
+button{background:#ffb000;color:#14232a;cursor:pointer}
+</style></head><body>
+<div id="hud"></div><div id="score"></div><div id="cross">+</div>
+<div id="menu"><h1>Brahmaputra Arena</h1><input id="name" maxlength="16" placeholder="Your name">
+<button id="play">Play</button><p>WASD to move, mouse to aim, click to shoot, Esc to pause</p></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#7fc4c9');
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 200);
+camera.rotation.order = 'YXZ'; camera.position.y = 1.6;
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight); document.body.prepend(renderer.domElement);
+onresize = () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); };
+scene.add(new THREE.HemisphereLight('#ffffff', '#3a5a40', 1.1));
+function box(w,h,d,color,x,y,z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshLambertMaterial({color}));
+  m.position.set(x,y,z); scene.add(m); return m;
+}
+box(42,1,42,'#6a994e',0,-0.5,0);
+for (const s of [-21,21]) { box(1,3,42,'#8d5a3b',s,1.5,0); box(42,3,1,'#8d5a3b',0,1.5,s); }
+let walls = [], me = 0, last = 0;
+const keys = {}, others = new Map();
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+const send = m => ws.readyState === 1 && ws.send(JSON.stringify(m));
+ws.onclose = () => $('hud').textContent = 'Disconnected. Refresh to rejoin.';
+ws.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'welcome') {
+    me = m.id; walls = m.walls; camera.position.x = m.x; camera.position.z = m.z;
+    for (const [x,z,w,d] of walls) box(w,3,d,'#bc6c25',x,1.5,z);
+    camera.lookAt(0,1.6,0);
+  }
+  if (m.type === 'respawn' && m.id === me) { camera.position.x = m.x; camera.position.z = m.z; }
+  if (m.type === 'state') {
+    const seen = new Set();
+    for (const p of m.players) {
+      if (p.id === me) { $('hud').textContent = 'Health ' + p.hp; continue; }
+      seen.add(p.id);
+      if (!others.has(p.id)) others.set(p.id, box(1,2,1,'#d62828',p.x,1,p.z));
+      others.get(p.id).position.set(p.x,1,p.z);
+    }
+    for (const [id, mesh] of others) if (!seen.has(id)) { scene.remove(mesh); others.delete(id); }
+    $('score').textContent = m.players.sort((a,b) => b.kills-a.kills).map(p => `${p.name}  ${p.kills} / ${p.deaths}`).join('\n');
+  }
+};
+const locked = () => document.pointerLockElement === renderer.domElement;
+$('play').onclick = () => { send({type:'name', name:$('name').value}); renderer.domElement.requestPointerLock(); };
+document.onpointerlockchange = () => { $('menu').style.display = locked() ? 'none' : 'grid'; for (const k in keys) keys[k] = false; };
+onkeydown = e => keys[e.code] = true; onkeyup = e => keys[e.code] = false;
+onmousemove = e => { if (!locked()) return;
+  camera.rotation.y -= e.movementX*0.002;
+  camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - e.movementY*0.002)); };
+onmousedown = () => { if (!locked()) return;
+  send({type:'shoot', d:camera.getWorldDirection(new THREE.Vector3()).toArray()});
+  $('cross').style.color = '#ffb000'; setTimeout(() => $('cross').style.color = '', 80); };
+const free = (x,z) => Math.abs(x) < 20 && Math.abs(z) < 20 &&
+  !walls.some(([a,b,w,d]) => Math.abs(x-a) < w/2+0.5 && Math.abs(z-b) < d/2+0.5);
+let prev = performance.now();
+renderer.setAnimationLoop(t => {
+  const step = Math.min((t-prev)/1000, 0.05)*8; prev = t;
+  const f = !!keys.KeyW - !!keys.KeyS, r = !!keys.KeyD - !!keys.KeyA, n = Math.hypot(f,r);
+  if (n && locked()) {
+    const y = camera.rotation.y, p = camera.position;
+    const x = p.x + (-Math.sin(y)*f + Math.cos(y)*r)/n*step;
+    if (free(x, p.z)) p.x = x;
+    const z = p.z + (-Math.cos(y)*f - Math.sin(y)*r)/n*step;
+    if (free(p.x, z)) p.z = z;
+  }
+  if (t-last > 50) { last = t; send({type:'move', x:camera.position.x, z:camera.position.z}); }
+  renderer.render(scene, camera);
+});
+</script></body></html>
